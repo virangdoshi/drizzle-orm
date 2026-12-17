@@ -1,6 +1,7 @@
 import {
 	isNonConstantDefault,
 	parseSqliteDdl,
+	parseSqliteFks,
 	parseSqliteIndex,
 	parseViewSQL,
 	stripSqlComments,
@@ -459,6 +460,163 @@ describe('parse ddl', (t) => {
 			},
 			checks: [],
 		});
+	});
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6764
+describe('parseSqliteDdl with commas inside types, defaults, and identifiers', () => {
+	test('DECIMAL(10,2) UNIQUE', async () => {
+		const ddl = 'CREATE TABLE prices (id INTEGER PRIMARY KEY, amount DECIMAL(10,2) UNIQUE, code VARCHAR(40) UNIQUE)';
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl)).toStrictEqual({
+			uniques: [
+				{ name: null, columns: ['amount'] },
+				{ name: null, columns: ['code'] },
+			],
+			pk: { name: null, columns: ['id'] },
+			checks: [],
+		});
+	});
+
+	test('DECIMAL(10, 2) DEFAULT 1.50 UNIQUE', async () => {
+		const ddl = 'CREATE TABLE prices (amount DECIMAL(10, 2) DEFAULT 1.50 UNIQUE)';
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl).uniques).toStrictEqual([{ name: null, columns: ['amount'] }]);
+	});
+
+	test('default expression with commas and UNIQUE', async () => {
+		const ddl = "CREATE TABLE events (created INTEGER DEFAULT (strftime('%s','now')) UNIQUE)";
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl).uniques).toStrictEqual([{ name: null, columns: ['created'] }]);
+	});
+
+	test('string default with comma and UNIQUE', async () => {
+		const ddl = "CREATE TABLE labels (label TEXT DEFAULT 'a,b' UNIQUE)";
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl).uniques).toStrictEqual([{ name: null, columns: ['label'] }]);
+	});
+
+	test('string default with doubled quote escape and comma and UNIQUE', async () => {
+		const ddl = "CREATE TABLE labels (label TEXT DEFAULT 'a''b,c' UNIQUE)";
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl).uniques).toStrictEqual([{ name: null, columns: ['label'] }]);
+	});
+
+	test('named inline PRIMARY KEY on column with commas', async () => {
+		const ddl = 'CREATE TABLE t2 (amount DECIMAL(10,2) CONSTRAINT t2_pk PRIMARY KEY)';
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl).pk).toStrictEqual({ name: 't2_pk', columns: ['amount'] });
+	});
+
+	test('named inline UNIQUE on column with commas', async () => {
+		const ddl = 'CREATE TABLE t2 (amount DECIMAL(10,2) CONSTRAINT uq_amount UNIQUE)';
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl).uniques).toStrictEqual([{ name: 'uq_amount', columns: ['amount'] }]);
+	});
+
+	test('quoted and bracketed column identifiers containing commas', async () => {
+		const ddl = 'CREATE TABLE t3 ([a,b] TEXT UNIQUE, "c,d" TEXT UNIQUE, `e,f` TEXT UNIQUE)';
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl).uniques).toStrictEqual([
+			{ name: null, columns: ['a,b'] },
+			{ name: null, columns: ['c,d'] },
+			{ name: null, columns: ['e,f'] },
+		]);
+	});
+
+	test('table-level UNIQUE with quoted and bracketed column identifiers containing commas', async () => {
+		const ddl = 'CREATE TABLE t4 ([a,b] TEXT, "c,d" TEXT, CONSTRAINT uq_ab UNIQUE ([a,b], "c,d"))';
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl).uniques).toStrictEqual([
+			{ name: 'uq_ab', columns: ['a,b', 'c,d'] },
+		]);
+	});
+
+	test('block comment containing commas', async () => {
+		const ddl = 'CREATE TABLE t5 (amount DECIMAL(10,2) /* a, b */ UNIQUE)';
+		await db.run(ddl);
+		expect(parseSqliteDdl(ddl).uniques).toStrictEqual([{ name: null, columns: ['amount'] }]);
+	});
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6764
+describe('parseSqliteFks with commas inside types, defaults, comments, and identifiers', () => {
+	test('DECIMAL(10,2) REFERENCES p(x)', () => {
+		const ddl = 'CREATE TABLE c (amount DECIMAL(10,2) REFERENCES p(x))';
+		expect(parseSqliteFks(ddl)).toStrictEqual([
+			{
+				name: null,
+				fromTable: 'c',
+				toTable: 'p',
+				fromColumns: ['amount'],
+				toColumns: ['x'],
+			},
+		]);
+	});
+
+	test("label TEXT DEFAULT 'a,b' REFERENCES p(x)", () => {
+		const ddl = "CREATE TABLE c (label TEXT DEFAULT 'a,b' REFERENCES p(x))";
+		expect(parseSqliteFks(ddl)).toStrictEqual([
+			{
+				name: null,
+				fromTable: 'c',
+				toTable: 'p',
+				fromColumns: ['label'],
+				toColumns: ['x'],
+			},
+		]);
+	});
+
+	test("label TEXT DEFAULT 'a''b,c' REFERENCES p(x)", () => {
+		const ddl = "CREATE TABLE c (label TEXT DEFAULT 'a''b,c' REFERENCES p(x))";
+		expect(parseSqliteFks(ddl)).toStrictEqual([
+			{
+				name: null,
+				fromTable: 'c',
+				toTable: 'p',
+				fromColumns: ['label'],
+				toColumns: ['x'],
+			},
+		]);
+	});
+
+	test('named inline FK on column with commas', () => {
+		const ddl = 'CREATE TABLE c (amount DECIMAL(10,2) CONSTRAINT fk_amount REFERENCES p(x))';
+		expect(parseSqliteFks(ddl)).toStrictEqual([
+			{
+				name: 'fk_amount',
+				fromTable: 'c',
+				toTable: 'p',
+				fromColumns: ['amount'],
+				toColumns: ['x'],
+			},
+		]);
+	});
+
+	test('block comment containing commas before REFERENCES', () => {
+		const ddl = 'CREATE TABLE c (amount DECIMAL(10,2) /* a, b */ REFERENCES p(x))';
+		expect(parseSqliteFks(ddl)).toStrictEqual([
+			{
+				name: null,
+				fromTable: 'c',
+				toTable: 'p',
+				fromColumns: ['amount'],
+				toColumns: ['x'],
+			},
+		]);
+	});
+
+	test('table-level FK with quoted identifiers containing commas', () => {
+		const ddl = 'CREATE TABLE c ([a,b] TEXT, "c,d" TEXT, FOREIGN KEY ([a,b], "c,d") REFERENCES p([x,y], "z,w"))';
+		expect(parseSqliteFks(ddl)).toStrictEqual([
+			{
+				name: null,
+				fromTable: 'c',
+				toTable: 'p',
+				fromColumns: ['a,b', 'c,d'],
+				toColumns: ['x,y', 'z,w'],
+			},
+		]);
 	});
 });
 

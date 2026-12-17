@@ -627,6 +627,82 @@ interface IParseResult {
 }
 
 /**
+ * Splits a SQLite DDL body or column list on top-level commas only, ignoring
+ * commas inside parentheses, string/identifier quotes (with SQL doubled-quote
+ * escapes), bracketed identifiers `[...]`, and block comments.
+ */
+const splitTopLevel = (body: string): string[] => {
+	const parts: string[] = [];
+	let cur = '';
+	let depth = 0;
+	let quote: string | null = null;
+
+	for (let i = 0; i < body.length; i++) {
+		const ch = body[i];
+
+		if (quote !== null) {
+			cur += ch;
+			if (ch === quote) {
+				if (quote !== ']' && body[i + 1] === quote) {
+					cur += body[i + 1];
+					i++;
+				} else {
+					quote = null;
+				}
+			}
+			continue;
+		}
+
+		// Block comment: /* ... */ (do not treat -- as EOF since newlines are flattened)
+		if (ch === '/' && body[i + 1] === '*') {
+			cur += '/*';
+			i += 2;
+			while (i < body.length && !(body[i] === '*' && body[i + 1] === '/')) {
+				cur += body[i];
+				i++;
+			}
+			if (i < body.length) {
+				cur += '*/';
+				i++;
+			} else {
+				break;
+			}
+			continue;
+		}
+
+		if (ch === "'" || ch === '"' || ch === '`') {
+			quote = ch;
+			cur += ch;
+			continue;
+		}
+
+		if (ch === '[') {
+			quote = ']';
+			cur += ch;
+			continue;
+		}
+
+		if (ch === '(') {
+			depth++;
+		} else if (ch === ')' && depth > 0) {
+			depth--;
+		} else if (ch === ',' && depth === 0) {
+			parts.push(cur);
+			cur = '';
+			continue;
+		}
+
+		cur += ch;
+	}
+
+	if (cur.length > 0) {
+		parts.push(cur);
+	}
+
+	return parts;
+};
+
+/**
  * Parses a SQLite DDL string to find primary key and unique constraints
  * Handles quoted with [], ``, "", or no quotes
  */
@@ -643,7 +719,7 @@ export function parseSqliteDdl(rawDdl: string): IParseResult {
 	};
 
 	const parseColumns = (columnsStr: string): string[] => {
-		return columnsStr.split(',').map((c) => cleanIdentifier(c));
+		return splitTopLevel(columnsStr).map((c) => cleanIdentifier(c));
 	};
 
 	const normalizedDdl = ddl.replace(/(\r\n|\n|\r)/gm, ' ').replace(/\s+/g, ' ');
@@ -682,7 +758,7 @@ export function parseSqliteDdl(rawDdl: string): IParseResult {
 	});
 
 	// split the remaining body into individual definition parts
-	const definitions = tableBody.split(',').filter((def) => def.trim() !== '');
+	const definitions = splitTopLevel(tableBody).filter((def) => def.trim() !== '');
 
 	const inlineConstraintNameRegex = new RegExp(`CONSTRAINT\\s+(${ident})`, 'i');
 	for (const def of definitions) {
@@ -733,7 +809,7 @@ export function parseSqliteFks(ddl: string): IFkConstraint[] {
 	};
 
 	const parseColumns = (columnsStr: string): string[] => {
-		return columnsStr.split(',').map((c) => cleanIdentifier(c));
+		return splitTopLevel(columnsStr).map((c) => cleanIdentifier(c));
 	};
 
 	const normalizedDdl = ddl.replace(/(\r\n|\n|\r)/gm, ' ').replace(/\s+/g, ' ');
@@ -772,7 +848,7 @@ export function parseSqliteFks(ddl: string): IFkConstraint[] {
 	});
 
 	// find inline REFERENCES on the cleaned string
-	const definitions = tableBody.split(',').filter((def) => def.trim() !== '');
+	const definitions = splitTopLevel(tableBody).filter((def) => def.trim() !== '');
 
 	for (const def of definitions) {
 		const trimmedDef = def.trim();

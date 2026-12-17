@@ -18,6 +18,7 @@ import {
 } from 'drizzle-orm/sqlite-core';
 import { interimToDDL } from 'src/dialects/sqlite/ddl';
 import { fromDatabaseForDrizzle } from 'src/dialects/sqlite/introspect';
+import { ddlToTypeScript } from 'src/dialects/sqlite/typescript';
 import { expect, test } from 'vitest';
 import { dbFrom, diffAfterPull, push } from './mocks';
 
@@ -1426,4 +1427,35 @@ test('Issue 6493', async () => {
 
 	expect(pushSqlStatements).toStrictEqual([]);
 	expect(generateSqlStatements).toStrictEqual([]);
+});
+
+// https://github.com/drizzle-team/drizzle-orm/issues/6764
+test('Issue 6764 - preserve inline unique constraints with commas in type/default', async () => {
+	const sqlite = new Database(':memory:');
+	const db = dbFrom(sqlite);
+
+	await db.run(`CREATE TABLE prices (
+		id INTEGER PRIMARY KEY,
+		amount DECIMAL(10,2) UNIQUE,
+		code VARCHAR(40) UNIQUE,
+		label TEXT DEFAULT 'a''b,c' UNIQUE,
+		created INTEGER DEFAULT (strftime('%s','now')) UNIQUE
+	);`);
+
+	const schema = await fromDatabaseForDrizzle(db, () => true, () => {}, {
+		table: '__drizzle_migrations',
+		schema: 'drizzle',
+	});
+	const { ddl, errors } = interimToDDL(schema);
+
+	expect(errors).toStrictEqual([]);
+	expect(
+		ddl.uniques.list().map((u) => u.columns).sort((a, b) => a[0].localeCompare(b[0])),
+	).toStrictEqual([['amount'], ['code'], ['created'], ['label']]);
+
+	const ts = ddlToTypeScript(ddl, 'camel', schema.viewsToColumns, 'sqlite');
+	expect(ts.file).toContain('unique("prices_amount_unique").on(table.amount)');
+	expect(ts.file).toContain('unique("prices_code_unique").on(table.code)');
+	expect(ts.file).toContain('unique("prices_label_unique").on(table.label)');
+	expect(ts.file).toContain('unique("prices_created_unique").on(table.created)');
 });
